@@ -6,7 +6,11 @@ import { GlassInput } from "./ui/GlassInput";
 import { useAuth } from "@/context/AuthContext";
 import { CheckCircleIcon, TrashIcon, BellIcon, ArrowPathIcon, ChevronDownIcon, ChevronUpIcon, PencilIcon, XMarkIcon, CheckIcon, HandThumbUpIcon, ClipboardDocumentCheckIcon, LinkIcon } from "@heroicons/react/24/outline";
 import { sendGoogleChatNotification, formatMentions } from "@/lib/googleChat";
-import { getRoomUrl, formatRelativeTime, formatTimeSince, formatExactDateTime } from "@/lib/utils";
+import { getRoomUrl, formatRelativeTime, formatTimeSince, formatDetailedTime, formatExactDateTime } from "@/lib/utils";
+import {
+  statusLine, reviewedMessage, approvedMessage, doneMessage, deletedMessage,
+  updatedMessage, pingMessage, reviewersChangedMessage, titleChangedMessage,
+} from "@/lib/reviewNotifications";
 
 interface ReviewItemProps {
   review: Review;
@@ -42,36 +46,26 @@ export function ReviewItem({ review, isOwner, userEmail, webhookUrl, allowedUser
   const reviewers = review.assignees.filter(a => a.status === 'reviewed');
   const hasReviewers = reviewers.length > 0;
 
+  const actorEmail = user?.email ?? userEmail;
+  const approvedBy = review.approvedBy || [];
+
+  // Google Chat mentions; "" for nobody, so the reply just has no "→ …"
+  const mention = async (emails: string[]) =>
+    emails.length > 0 ? formatMentions(emails, allowedUsers, webhookUrl, await getAccessToken()) : "";
+  // The owner acts next, unless the owner is the one acting
+  const ownerMentionFor = (actor: string) => (actor === review.createdBy ? Promise.resolve("") : mention([review.createdBy]));
+
   const handleMarkDone = async () => {
     if (isLoading.markDone) return; // Idempotent check
     if (!confirm("Mark this review as done?")) return;
 
     setIsLoading(prev => ({ ...prev, markDone: true }));
     try {
-      // Get reviewers info BEFORE updating status (to avoid stale data)
-      const reviewers = review.assignees.filter(a => a.status === 'reviewed');
-
       await updateReviewStatus(review.id, "done");
 
-      // Send notification after status update (same pattern as handleApprove)
       if (webhookUrl) {
-        const accessToken = await getAccessToken();
-        const roomUrl = getRoomUrl(review.roomId, review.id);
-
-        // Format owner mention
-        const ownerMention = await formatMentions([review.createdBy], allowedUsers, webhookUrl, accessToken);
-
-        // Format reviewers mentions
-        let reviewersMention = '';
-        if (reviewers.length > 0) {
-          const reviewerMentions = await formatMentions(reviewers.map(r => r.email), allowedUsers, webhookUrl, accessToken);
-          reviewersMention = `\n👥 *Reviewers:* ${reviewerMentions} (${reviewers.length} reviewed)`;
-        }
-
-        let notificationMessage = `✅ *Review Done:* _${review.title}_\n*ID:* \`${review.id}\`\n🔗 ${review.link}\n👤 *Owner:* ${ownerMention}${reviewersMention}\n`;
-        notificationMessage += `\n📋 View in Review Queue: ${roomUrl}`;
-
-        await sendGoogleChatNotification(webhookUrl, notificationMessage, review.id);
+        const message = doneMessage(actorEmail, await ownerMentionFor(actorEmail), statusLine(review.assignees, approvedBy));
+        await sendGoogleChatNotification(webhookUrl, message, review.id);
       }
     } catch (error) {
       console.error("Error marking review as done:", error);
@@ -89,28 +83,8 @@ export function ReviewItem({ review, isOwner, userEmail, webhookUrl, allowedUser
     try {
       await updateReviewStatus(review.id, "deleted");
 
-      // Send notification
       if (webhookUrl) {
-        const accessToken = await getAccessToken();
-        const roomUrl = getRoomUrl(review.roomId, review.id);
-
-        // Format owner mention
-        const ownerMention = await formatMentions([review.createdBy], allowedUsers, webhookUrl, accessToken);
-
-        // Get reviewers who reviewed
-        const reviewers = review.assignees.filter(a => a.status === 'reviewed');
-
-        // Format reviewers mentions
-        let reviewersMention = '';
-        if (reviewers.length > 0) {
-          const reviewerMentions = await formatMentions(reviewers.map(r => r.email), allowedUsers, webhookUrl, accessToken);
-          reviewersMention = `\n👥 *Reviewers:* ${reviewerMentions} (${reviewers.length} reviewed)`;
-        }
-
-        let notificationMessage = `🗑️ *Review Deleted:* _${review.title}_\n*ID:* \`${review.id}\`\n🔗 ${review.link}\n👤 *Owner:* ${ownerMention}${reviewersMention}\n`;
-        notificationMessage += `\n📋 View in Review Queue: ${roomUrl}`;
-
-        await sendGoogleChatNotification(webhookUrl, notificationMessage, review.id);
+        await sendGoogleChatNotification(webhookUrl, deletedMessage(actorEmail), review.id);
       }
     } catch (error) {
       console.error("Error deleting review:", error);
@@ -132,27 +106,14 @@ export function ReviewItem({ review, isOwner, userEmail, webhookUrl, allowedUser
       await markReviewAsUpdated(review.id);
 
       if (webhookUrl) {
-        const accessToken = await getAccessToken();
-        const roomUrl = getRoomUrl(review.roomId, review.id);
+        // Mirrors markReviewAsUpdated: approvers keep their verdict, everyone else is back to pending
+        const resetAssignees = review.assignees.map(a =>
+          approvedBy.includes(a.email) ? a : { ...a, status: "pending" as const }
+        );
+        const reReviewers = resetAssignees.filter(a => !approvedBy.includes(a.email)).map(a => a.email);
 
-        // Only reviewers without an approval were reset to pending; approvers keep their verdict
-        const reReviewers = reviewers.filter(r => !review.approvedBy?.includes(r.email));
-
-        // Format owner mention
-        const ownerMention = await formatMentions([review.createdBy], allowedUsers, webhookUrl, accessToken);
-
-        // Format reviewers mentions
-        let reviewersMention = '';
-        if (reReviewers.length > 0) {
-          const reviewerMentions = await formatMentions(reReviewers.map(r => r.email), allowedUsers, webhookUrl, accessToken);
-          reviewersMention = `\n👥 *Reviewers:* ${reviewerMentions} (${reReviewers.length} reviewed)`;
-        }
-
-        let notificationMessage = `🔄 *Review Updated:* _${review.title}_\n*ID:* \`${review.id}\`\n🔗 ${review.link}\n👤 *Owner:* ${ownerMention}${reviewersMention}\n`;
-
-        notificationMessage += `\n📋 View in Review Queue: ${roomUrl}`;
-
-        await sendGoogleChatNotification(webhookUrl, notificationMessage, review.id);
+        const message = updatedMessage(actorEmail, await mention(reReviewers), statusLine(resetAssignees, approvedBy));
+        await sendGoogleChatNotification(webhookUrl, message, review.id);
       }
     } finally {
       setIsLoading(prev => ({ ...prev, markUpdated: false }));
@@ -168,62 +129,24 @@ export function ReviewItem({ review, isOwner, userEmail, webhookUrl, allowedUser
 
     setIsLoading(prev => ({ ...prev, ping: true }));
     try {
-      const accessToken = await getAccessToken();
-      const roomUrl = getRoomUrl(review.roomId, review.id);
-
-      // Calculate stuck time information
-      const now = new Date();
-      const oneDayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-      const threeDaysAgo = new Date(now.getTime() - 3 * 24 * 60 * 60 * 1000);
-
-      const stuckInfo: string[] = [];
-
-      // Check if stuck for more than 1 day since last update
-      if (review.updatedAt) {
-        const updatedAt = review.updatedAt.toDate();
-        if (updatedAt <= oneDayAgo) {
-          const timeSinceUpdate = formatTimeSince(updatedAt, "since last update");
-          stuckInfo.push(`⚠️ *Stuck ${timeSinceUpdate}*`);
-        }
+      // "stuck" = no activity for over a day; add the review's age once it is over 3 days old
+      const now = Date.now();
+      const updatedAt = review.updatedAt?.toDate();
+      const createdAt = review.createdAt?.toDate();
+      const parts: string[] = [];
+      if (updatedAt && updatedAt.getTime() <= now - 24 * 60 * 60 * 1000) parts.push(formatDetailedTime(updatedAt));
+      if (createdAt && createdAt.getTime() <= now - 3 * 24 * 60 * 60 * 1000) {
+        const age = formatDetailedTime(createdAt);
+        if (age !== parts[0]) parts.push(`open ${age}`);
       }
+      const stuckFor = parts.length > 0 ? parts.join(" · ") : null;
 
-      // Check if stuck for more than 3 days since created
-      if (review.createdAt) {
-        const createdAt = review.createdAt.toDate();
-        if (createdAt <= threeDaysAgo) {
-          const timeSinceCreated = formatTimeSince(createdAt, "since created");
-          stuckInfo.push(`🚨 *Stuck ${timeSinceCreated}*`);
-        }
-      }
+      // Who acts next: reviewers who haven't looked yet; if everyone has, the owner (open comments)
+      const waitingOn = review.assignees.filter(a => a.status === "pending" && !approvedBy.includes(a.email)).map(a => a.email);
+      const nextMentions = waitingOn.length > 0 ? await mention(waitingOn) : await mention([review.createdBy]);
 
-      const stuckInfoText = stuckInfo.length > 0 ? `\n\n${stuckInfo.join('\n')}\n` : '';
-
-      // Get reviewers info
-      const reviewers = review.assignees.filter(a => a.status === 'reviewed');
-      const pendingReviewers = review.assignees.filter(a => a.status === 'pending');
-
-      // Format owner mention
-      const ownerMention = await formatMentions([review.createdBy], allowedUsers, webhookUrl, accessToken);
-
-      // Format reviewers mentions
-      let reviewersMention = '';
-      if (reviewers.length > 0) {
-        const reviewerMentions = await formatMentions(reviewers.map(r => r.email), allowedUsers, webhookUrl, accessToken);
-        reviewersMention = `\n👥 *Reviewers:* ${reviewerMentions} (${reviewers.length} reviewed)`;
-      }
-
-      // Format pending reviewers mentions
-      let pendingMention = '';
-      if (pendingReviewers.length > 0) {
-        const pendingMentions = await formatMentions(pendingReviewers.map(r => r.email), allowedUsers, webhookUrl, accessToken);
-        pendingMention = `\n⏳ *Pending Reviewers:* ${pendingMentions} (${pendingReviewers.length})`;
-      }
-
-      let notificationMessage = `🔔 *Ping:* _${review.title}_\n*ID:* \`${review.id}\`\n🔗 ${review.link}\n👤 *Owner:* ${ownerMention}${reviewersMention}${pendingMention}${stuckInfoText}`;
-
-      notificationMessage += `\n📋 View in Review Queue: ${roomUrl}`;
-
-      await sendGoogleChatNotification(webhookUrl, notificationMessage, review.id);
+      const message = pingMessage(stuckFor, nextMentions, statusLine(review.assignees, approvedBy));
+      await sendGoogleChatNotification(webhookUrl, message, review.id);
       alert("Ping sent to Google Chat!");
     } finally {
       setIsLoading(prev => ({ ...prev, ping: false }));
@@ -238,34 +161,13 @@ export function ReviewItem({ review, isOwner, userEmail, webhookUrl, allowedUser
     try {
       await markAsReviewed(review.id, user.email);
 
-      // Notify the review creator
+      // Hand the ball back to the owner
       if (webhookUrl && review.createdBy) {
-        const accessToken = await getAccessToken();
-        const roomUrl = getRoomUrl(review.roomId, review.id);
-
-        // Calculate updated reviewedBy list
-        const updatedReviewedBy = review.reviewedBy?.includes(user.email)
-          ? review.reviewedBy
-          : [...(review.reviewedBy || []), user.email];
-
-        // Format owner mention
-        const ownerMention = await formatMentions([review.createdBy], allowedUsers, webhookUrl, accessToken);
-
-        // Format reviewer mention (the person who just reviewed)
-        const reviewerMention = await formatMentions([user.email], allowedUsers, webhookUrl, accessToken);
-
-        // Format all reviewed by mentions
-        let reviewedByMention = '';
-        if (updatedReviewedBy.length > 0) {
-          const reviewedByMentions = await formatMentions(updatedReviewedBy, allowedUsers, webhookUrl, accessToken);
-          reviewedByMention = `\n✅ *Reviewed by:* ${reviewedByMentions} (${updatedReviewedBy.length})`;
-        }
-
-        let notificationMessage = `✅ *Review Marked as Reviewed:* _${review.title}_\n*ID:* \`${review.id}\`\n🔗 ${review.link}\n👤 *Owner:* ${ownerMention}${reviewedByMention}\n`;
-
-        notificationMessage += `\n📋 View in Review Queue: ${roomUrl}`;
-
-        await sendGoogleChatNotification(webhookUrl, notificationMessage, review.id);
+        const updatedAssignees = review.assignees.map(a =>
+          a.email === user.email ? { ...a, status: "reviewed" as const } : a
+        );
+        const message = reviewedMessage(user.email, await ownerMentionFor(user.email), statusLine(updatedAssignees, approvedBy));
+        await sendGoogleChatNotification(webhookUrl, message, review.id);
       }
     } finally {
       setIsLoading(prev => ({ ...prev, markReviewed: false }));
@@ -295,81 +197,24 @@ export function ReviewItem({ review, isOwner, userEmail, webhookUrl, allowedUser
 
       // Done only when every reviewer approved: "Reviewed" also sets status "reviewed"
       // (it means "left comments"), so the status alone can't decide this
-      const allReviewersReviewed = updatedAssignees.length > 0 &&
+      const allApproved = updatedAssignees.length > 0 &&
         updatedAssignees.every(a => updatedApprovedBy.includes(a.email));
 
       // If all reviewers reviewed, mark as done
-      if (allReviewersReviewed) {
+      if (allApproved) {
         await updateReviewStatus(review.id, "done");
       }
 
-      // Send notification
+      // One message; when this approval closes the review it also says Done
       if (webhookUrl) {
-        const accessToken = await getAccessToken();
-        const roomUrl = getRoomUrl(review.roomId, review.id);
-
-        // Format owner mention
-        const ownerMention = await formatMentions([review.createdBy], allowedUsers, webhookUrl, accessToken);
-
-        // Format approver mention
-        const approverMention = await formatMentions([user.email], allowedUsers, webhookUrl, accessToken);
-
-        // Format all approved by mentions
-        let approvedByMention = '';
-        if (updatedApprovedBy.length > 0) {
-          const approvedByMentions = await formatMentions(updatedApprovedBy, allowedUsers, webhookUrl, accessToken);
-          approvedByMention = `\n👍 *Approved by:* ${approvedByMentions} (${updatedApprovedBy.length})`;
-        }
-
-        // Format all reviewed by mentions
-        const updatedReviewedBy = review.reviewedBy?.includes(user.email)
-          ? review.reviewedBy
-          : [...(review.reviewedBy || []), user.email];
-        let reviewedByMention = '';
-        if (updatedReviewedBy.length > 0) {
-          const reviewedByMentions = await formatMentions(updatedReviewedBy, allowedUsers, webhookUrl, accessToken);
-          reviewedByMention = `\n✅ *Reviewed by:* ${reviewedByMentions} (${updatedReviewedBy.length})`;
-        }
-
-        let notificationMessage = `👍 *Review Approved:* _${review.title}_\n*ID:* \`${review.id}\`\n🔗 ${review.link}\n👤 *Owner:* ${ownerMention}${approvedByMention}${reviewedByMention}\n`;
-
-        if (allReviewersReviewed) {
-          notificationMessage += `\n✅ *All reviewers approved - Review marked as Done*\n`;
-        }
-
-        notificationMessage += `\n📋 View in Review Queue: ${roomUrl}`;
-
-        await sendGoogleChatNotification(webhookUrl, notificationMessage, review.id);
-      }
-
-      // If marked as done, also send the done notification
-      if (allReviewersReviewed && webhookUrl) {
-        const accessToken = await getAccessToken();
-        const roomUrl = getRoomUrl(review.roomId, review.id);
-        const ownerMention = await formatMentions([review.createdBy], allowedUsers, webhookUrl, accessToken);
-
-        // Get all reviewers who reviewed
-        const reviewers = updatedAssignees.filter(a => a.status === 'reviewed');
-        let reviewersMention = '';
-        if (reviewers.length > 0) {
-          const reviewerMentions = await formatMentions(reviewers.map(r => r.email), allowedUsers, webhookUrl, accessToken);
-          reviewersMention = `\n👥 *Reviewers:* ${reviewerMentions} (${reviewers.length} reviewed)`;
-        }
-
-        // Format approved by
-        const updatedApprovedBy = review.approvedBy?.includes(user.email)
-          ? review.approvedBy
-          : [...(review.approvedBy || []), user.email];
-        let approvedByMention = '';
-        if (updatedApprovedBy.length > 0) {
-          const approvedByMentions = await formatMentions(updatedApprovedBy, allowedUsers, webhookUrl, accessToken);
-          approvedByMention = `\n👍 *Approved by:* ${approvedByMentions} (${updatedApprovedBy.length})`;
-        }
-
-        let notificationMessage = `✅ *Review Done:* _${review.title}_\n*ID:* \`${review.id}\`\n🔗 ${review.link}\n👤 *Owner:* ${ownerMention}${reviewersMention}${approvedByMention}\n`;
-        notificationMessage += `\n📋 View in Review Queue: ${roomUrl}`;
-
-        await sendGoogleChatNotification(webhookUrl, notificationMessage, review.id);
+        const done = allApproved ? { approved: updatedAssignees.length, total: updatedAssignees.length } : null;
+        const message = approvedMessage(
+          user.email,
+          await ownerMentionFor(user.email),
+          statusLine(updatedAssignees, updatedApprovedBy),
+          done
+        );
+        await sendGoogleChatNotification(webhookUrl, message, review.id);
       }
     } finally {
       setIsLoading(prev => ({ ...prev, approve: false }));
@@ -414,8 +259,6 @@ export function ReviewItem({ review, isOwner, userEmail, webhookUrl, allowedUser
     }));
 
     // Get lists of reviewers for notification
-    const newReviewers = newAssignees.filter(a => a.status === 'reviewed');
-    const pendingReviewers = newAssignees.filter(a => a.status === 'pending');
     const addedReviewers = newAssignees.filter(a => !review.assignees.some(existing => existing.email === a.email));
     const removedReviewers = review.assignees.filter(existing => !newAssignees.some(newA => newA.email === existing.email));
 
@@ -424,39 +267,14 @@ export function ReviewItem({ review, isOwner, userEmail, webhookUrl, allowedUser
       await updateReviewAssignees(review.id, newAssignees);
 
       // Send notification if webhook is configured
+      // Only the newly added reviewers are mentioned: they're the ones with something new to do
       if (webhookUrl) {
-        const accessToken = await getAccessToken();
-        const roomUrl = getRoomUrl(review.roomId, review.id);
-
-        // Format owner mention
-        const ownerMention = await formatMentions([review.createdBy], allowedUsers, webhookUrl, accessToken);
-
-        // Build notification message
-        let notificationMessage = `📝 *Reviewers Updated:* _${review.title}_\n*ID:* \`${review.id}\`\n🔗 ${review.link}\n👤 *Owner:* ${ownerMention}\n`;
-
-        // Reviewers info with mentions
-        if (newReviewers.length > 0) {
-          const reviewerMentions = await formatMentions(newReviewers.map(r => r.email), allowedUsers, webhookUrl, accessToken);
-          notificationMessage += `👥 *Reviewers:* ${reviewerMentions} (${newReviewers.length} reviewed)\n`;
-        }
-        if (pendingReviewers.length > 0) {
-          const pendingMentions = await formatMentions(pendingReviewers.map(r => r.email), allowedUsers, webhookUrl, accessToken);
-          notificationMessage += `⏳ *Pending:* ${pendingMentions} (${pendingReviewers.length})\n`;
-        }
-
-        // Changes summary with mentions
-        if (addedReviewers.length > 0) {
-          const addedMentions = await formatMentions(addedReviewers.map(r => r.email), allowedUsers, webhookUrl, accessToken);
-          notificationMessage += `➕ *Added:* ${addedMentions}\n`;
-        }
-        if (removedReviewers.length > 0) {
-          const removedMentions = await formatMentions(removedReviewers.map(r => r.email), allowedUsers, webhookUrl, accessToken);
-          notificationMessage += `➖ *Removed:* ${removedMentions}\n`;
-        }
-
-        notificationMessage += `\n📋 View in Review Queue: ${roomUrl}`;
-
-        await sendGoogleChatNotification(webhookUrl, notificationMessage, review.id);
+        const message = reviewersChangedMessage(
+          await mention(addedReviewers.map(r => r.email)),
+          removedReviewers.map(r => r.email),
+          statusLine(newAssignees, approvedBy)
+        );
+        await sendGoogleChatNotification(webhookUrl, message, review.id);
       }
 
       setIsEditingReviewers(false);
@@ -482,11 +300,7 @@ export function ReviewItem({ review, isOwner, userEmail, webhookUrl, allowedUser
 
       // ponytail: webhooks can only create messages, so post the rename into the thread instead of editing the original
       if (webhookUrl) {
-        await sendGoogleChatNotification(
-          webhookUrl,
-          `✏️ *Title Changed:* _${review.title}_ → _${title}_\n*ID:* \`${review.id}\`\n🔗 ${review.link}\n\n📋 View in Review Queue: ${getRoomUrl(review.roomId, review.id)}`,
-          review.id
-        );
+        await sendGoogleChatNotification(webhookUrl, titleChangedMessage(review.title, title), review.id);
       }
     } catch (error) {
       console.error("Error updating title:", error);
