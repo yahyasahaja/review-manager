@@ -293,9 +293,10 @@ export function ReviewItem({ review, isOwner, userEmail, webhookUrl, allowedUser
         ? review.approvedBy
         : [...(review.approvedBy || []), user.email];
 
-      // Check if all reviewers have reviewed
+      // Done only when every reviewer approved: "Reviewed" also sets status "reviewed"
+      // (it means "left comments"), so the status alone can't decide this
       const allReviewersReviewed = updatedAssignees.length > 0 &&
-        updatedAssignees.every(a => a.status === 'reviewed');
+        updatedAssignees.every(a => updatedApprovedBy.includes(a.email));
 
       // If all reviewers reviewed, mark as done
       if (allReviewersReviewed) {
