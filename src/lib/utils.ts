@@ -246,3 +246,12 @@ export function generateReviewSummary(
   return summary;
 }
 
+
+/**
+ * Browser URL of a Google Chat thread: "spaces/X/threads/Y" -> https://chat.google.com/room/X/Y
+ * (Chat redirects that to the space with the thread pane open)
+ */
+export function getChatThreadUrl(chatThread: string | undefined): string | null {
+  const match = chatThread?.match(/^spaces\/([^/]+)\/threads\/([^/]+)$/);
+  return match ? `https://chat.google.com/room/${match[1]}/${match[2]}` : null;
+}

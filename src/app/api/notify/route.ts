@@ -32,7 +32,10 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Google Chat API error", details: errorText }, { status: response.status });
     }
 
-    return NextResponse.json({ success: true });
+    // The created message carries the thread Chat assigned to our threadKey ("spaces/X/threads/Y"),
+    // which is the only way to link back to the thread: it can't be derived from the threadKey
+    const message = await response.json().catch(() => null);
+    return NextResponse.json({ success: true, thread: message?.thread?.name ?? null });
   } catch (error) {
     return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
   }

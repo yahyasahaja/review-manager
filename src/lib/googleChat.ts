@@ -186,8 +186,9 @@ export async function fetchGoogleChatMembers(webhookUrl: string, accessToken?: s
   }
 }
 
-export async function sendGoogleChatNotification(webhookUrl: string, message: string, threadKey?: string) {
-  if (!webhookUrl) return;
+// Returns the Chat thread name ("spaces/X/threads/Y") the message landed in, or null
+export async function sendGoogleChatNotification(webhookUrl: string, message: string, threadKey?: string): Promise<string | null> {
+  if (!webhookUrl) return null;
 
   try {
     // If the input is a full URL, use it directly.
@@ -198,13 +199,13 @@ export async function sendGoogleChatNotification(webhookUrl: string, message: st
       // We'll assume a default space if they only provide a key, but this is risky.
       // Better to just trust the input is a URL as requested.
       console.warn("Invalid webhook URL provided. It should start with http.");
-      return;
+      return null;
     }
 
     // We'll send via our proxy to avoid CORS if needed, but server-side we can call directly.
     // Since this is client-side code calling our API route, we pass the webhook URL to the API route.
 
-    await fetch("/api/notify", {
+    const response = await fetch("/api/notify", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -215,8 +216,12 @@ export async function sendGoogleChatNotification(webhookUrl: string, message: st
         threadKey,
       }),
     });
+    if (!response.ok) return null;
+    const data = await response.json().catch(() => null);
+    return typeof data?.thread === "string" ? data.thread : null;
   } catch (error) {
     console.error("Failed to send Google Chat notification", error);
+    return null;
   }
 }
 

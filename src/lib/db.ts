@@ -64,6 +64,7 @@ export interface Review {
   assignees: { email: string; status: "pending" | "reviewed" }[];
   reviewedBy: string[]; // List of users who have marked as reviewed
   approvedBy: string[]; // List of users who have approved
+  chatThread?: string; // Google Chat thread of the review's notifications, "spaces/X/threads/Y"
 }
 
 export async function createRoom(data: Omit<Room, "createdAt">) {
@@ -348,6 +349,12 @@ export async function updateReviewAssignees(reviewId: string, assignees: { email
     assignees: assignees,
     updatedAt: serverTimestamp(),
   });
+}
+
+// No updatedAt bump: recording where the chat thread lives isn't review activity
+export async function setReviewChatThread(reviewId: string, chatThread: string) {
+  const firestore = checkDb();
+  await updateDoc(doc(firestore, "reviews", reviewId), { chatThread });
 }
 
 // ponytail: no updatedAt bump, a rename shouldn't reset the stale-review timer
