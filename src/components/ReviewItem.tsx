@@ -1,12 +1,12 @@
 import { useState } from "react";
-import { Review, updateReviewStatus, markAsReviewed, markAsApproved, markReviewAsUpdated, updateReviewAssignees, updateReviewTitle } from "@/lib/db";
+import { Review, updateReviewStatus, markAsReviewed, markAsApproved, markReviewAsUpdated, updateReviewAssignees, updateReviewTitle, setReviewChatThread } from "@/lib/db";
 import { GlassCard } from "./ui/GlassCard";
 import { GlassButton } from "./ui/GlassButton";
 import { GlassInput } from "./ui/GlassInput";
 import { useAuth } from "@/context/AuthContext";
-import { CheckCircleIcon, TrashIcon, BellIcon, ArrowPathIcon, ChevronDownIcon, ChevronUpIcon, PencilIcon, XMarkIcon, CheckIcon, HandThumbUpIcon, ClipboardDocumentCheckIcon, LinkIcon } from "@heroicons/react/24/outline";
+import { CheckCircleIcon, TrashIcon, BellIcon, ArrowPathIcon, ChevronDownIcon, ChevronUpIcon, PencilIcon, XMarkIcon, CheckIcon, HandThumbUpIcon, ClipboardDocumentCheckIcon, LinkIcon, ChatBubbleLeftRightIcon } from "@heroicons/react/24/outline";
 import { sendGoogleChatNotification, formatMentions } from "@/lib/googleChat";
-import { getRoomUrl, formatRelativeTime, formatTimeSince, formatDetailedTime, formatExactDateTime } from "@/lib/utils";
+import { getRoomUrl, getChatThreadUrl, formatRelativeTime, formatTimeSince, formatDetailedTime, formatExactDateTime } from "@/lib/utils";
 import {
   statusLine, reviewedMessage, approvedMessage, doneMessage, deletedMessage,
   updatedMessage, pingMessage, reviewersChangedMessage, titleChangedMessage,
@@ -52,6 +52,16 @@ export function ReviewItem({ review, isOwner, userEmail, webhookUrl, allowedUser
   // Google Chat mentions; "" for nobody, so the reply just has no "→ …"
   const mention = async (emails: string[]) =>
     emails.length > 0 ? formatMentions(emails, allowedUsers, webhookUrl, await getAccessToken()) : "";
+  // Reply in the review's thread; reviews created before chatThread existed pick it up on their next reply
+  const notify = async (message: string) => {
+    if (!webhookUrl) return;
+    const thread = await sendGoogleChatNotification(webhookUrl, message, review.id);
+    if (thread && thread !== review.chatThread) {
+      await setReviewChatThread(review.id, thread).catch(err => console.warn("Couldn't save chat thread", err));
+    }
+  };
+  const chatThreadUrl = getChatThreadUrl(review.chatThread);
+
   // The owner acts next, unless the owner is the one acting
   const ownerMentionFor = (actor: string) => (actor === review.createdBy ? Promise.resolve("") : mention([review.createdBy]));
 
@@ -65,7 +75,7 @@ export function ReviewItem({ review, isOwner, userEmail, webhookUrl, allowedUser
 
       if (webhookUrl) {
         const message = doneMessage(actorEmail, await ownerMentionFor(actorEmail), statusLine(review.assignees, approvedBy));
-        await sendGoogleChatNotification(webhookUrl, message, review.id);
+        await notify(message);
       }
     } catch (error) {
       console.error("Error marking review as done:", error);
@@ -84,7 +94,7 @@ export function ReviewItem({ review, isOwner, userEmail, webhookUrl, allowedUser
       await updateReviewStatus(review.id, "deleted");
 
       if (webhookUrl) {
-        await sendGoogleChatNotification(webhookUrl, deletedMessage(actorEmail), review.id);
+        await notify(deletedMessage(actorEmail));
       }
     } catch (error) {
       console.error("Error deleting review:", error);
@@ -113,7 +123,7 @@ export function ReviewItem({ review, isOwner, userEmail, webhookUrl, allowedUser
         const reReviewers = resetAssignees.filter(a => !approvedBy.includes(a.email)).map(a => a.email);
 
         const message = updatedMessage(actorEmail, await mention(reReviewers), statusLine(resetAssignees, approvedBy));
-        await sendGoogleChatNotification(webhookUrl, message, review.id);
+        await notify(message);
       }
     } finally {
       setIsLoading(prev => ({ ...prev, markUpdated: false }));
@@ -146,7 +156,7 @@ export function ReviewItem({ review, isOwner, userEmail, webhookUrl, allowedUser
       const nextMentions = waitingOn.length > 0 ? await mention(waitingOn) : await mention([review.createdBy]);
 
       const message = pingMessage(stuckFor, nextMentions, statusLine(review.assignees, approvedBy));
-      await sendGoogleChatNotification(webhookUrl, message, review.id);
+      await notify(message);
       alert("Ping sent to Google Chat!");
     } finally {
       setIsLoading(prev => ({ ...prev, ping: false }));
@@ -167,7 +177,7 @@ export function ReviewItem({ review, isOwner, userEmail, webhookUrl, allowedUser
           a.email === user.email ? { ...a, status: "reviewed" as const } : a
         );
         const message = reviewedMessage(user.email, await ownerMentionFor(user.email), statusLine(updatedAssignees, approvedBy));
-        await sendGoogleChatNotification(webhookUrl, message, review.id);
+        await notify(message);
       }
     } finally {
       setIsLoading(prev => ({ ...prev, markReviewed: false }));
@@ -214,7 +224,7 @@ export function ReviewItem({ review, isOwner, userEmail, webhookUrl, allowedUser
           statusLine(updatedAssignees, updatedApprovedBy),
           done
         );
-        await sendGoogleChatNotification(webhookUrl, message, review.id);
+        await notify(message);
       }
     } finally {
       setIsLoading(prev => ({ ...prev, approve: false }));
@@ -274,7 +284,7 @@ export function ReviewItem({ review, isOwner, userEmail, webhookUrl, allowedUser
           removedReviewers.map(r => r.email),
           statusLine(newAssignees, approvedBy)
         );
-        await sendGoogleChatNotification(webhookUrl, message, review.id);
+        await notify(message);
       }
 
       setIsEditingReviewers(false);
@@ -300,7 +310,7 @@ export function ReviewItem({ review, isOwner, userEmail, webhookUrl, allowedUser
 
       // ponytail: webhooks can only create messages, so post the rename into the thread instead of editing the original
       if (webhookUrl) {
-        await sendGoogleChatNotification(webhookUrl, titleChangedMessage(review.title, title), review.id);
+        await notify(titleChangedMessage(review.title, title));
       }
     } catch (error) {
       console.error("Error updating title:", error);
@@ -429,6 +439,19 @@ export function ReviewItem({ review, isOwner, userEmail, webhookUrl, allowedUser
                     {linkCopied ? <CheckIcon className="w-3.5 h-3.5" /> : <LinkIcon className="w-3.5 h-3.5" />}
                     <span>{linkCopied ? 'Copied' : 'Copy link'}</span>
                   </button>
+                  {chatThreadUrl && (
+                    <a
+                      href={chatThreadUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      className="inline-flex items-center gap-0.5 font-sans px-1 rounded text-white/40 hover:text-white transition-colors"
+                      title="Open this review's Google Chat thread"
+                    >
+                      <ChatBubbleLeftRightIcon className="w-3.5 h-3.5" />
+                      <span>Chat thread</span>
+                    </a>
+                  )}
                 </div>
               </div>
               {displayTime && (

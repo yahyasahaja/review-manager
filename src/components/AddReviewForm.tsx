@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { GlassCard } from "./ui/GlassCard";
 import { GlassInput } from "./ui/GlassInput";
 import { GlassButton } from "./ui/GlassButton";
-import { addReview, Room } from "@/lib/db";
+import { addReview, setReviewChatThread, Room } from "@/lib/db";
 import { useAuth } from "@/context/AuthContext";
 import { sendGoogleChatNotification, formatMentions } from "@/lib/googleChat";
 import { getRoomUrl, isValidUrl, normalizeUrl } from "@/lib/utils";
@@ -61,7 +61,10 @@ export function AddReviewForm({ room, onSuccess }: AddReviewFormProps) {
 
       notificationMessage += `\n📋 View in Review Queue: ${roomUrl}`;
 
-      await sendGoogleChatNotification(room.webhookUrl, notificationMessage, reviewId);
+      const chatThread = await sendGoogleChatNotification(room.webhookUrl, notificationMessage, reviewId);
+      if (chatThread) {
+        await setReviewChatThread(reviewId, chatThread).catch(err => console.warn("Couldn't save chat thread", err));
+      }
     }
 
     setTitle("");
