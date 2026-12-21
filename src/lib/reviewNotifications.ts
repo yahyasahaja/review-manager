@@ -95,21 +95,23 @@ export function linkLabel(link: string): string {
 }
 
 // The post that opens the review's thread:
-//   🆕 *Title*
-//   👤 Owner → @Reviewer @Reviewer
+//   🆕 Title: *Title*
+//   👤 Owner: @Owner
+//   Reviewer: @Reviewer @Reviewer
 //   🔗 repo#42 · Review Queue
-// The owner is a plain name (no point pinging yourself); reviewers are the only @mentions.
+// The owner is @mentioned too so the whole thread lands in their Chat notifications.
+// ownerMention / reviewerMentions are formatMentions() output.
 export function newReviewMessage(
   title: string,
-  owner: string,
+  ownerMention: string,
   reviewerMentions: string,
   link: string,
   queueUrl: string
 ): string {
-  const who = reviewerMentions ? `${displayName(owner)}${to(reviewerMentions)}` : `${displayName(owner)} · no reviewers yet`;
   return [
-    `🆕 *${title}*`,
-    `👤 ${who}`,
+    `🆕 Title: *${title}*`,
+    `👤 Owner: ${ownerMention}`,
+    `Reviewer: ${reviewerMentions || "none yet"}`,
     `🔗 <${link}|${linkLabel(link)}> · <${queueUrl}|Review Queue>`,
   ].join("\n");
 }

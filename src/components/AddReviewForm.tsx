@@ -51,10 +51,11 @@ export function AddReviewForm({ room, onSuccess }: AddReviewFormProps) {
       const accessToken = await getAccessToken();
       const roomUrl = getRoomUrl(room.slug, reviewId);
 
+      const ownerMention = await formatMentions([user.email || ""], room.allowedUsers, room.webhookUrl, accessToken);
       const reviewerMentions = mentions.length > 0
         ? await formatMentions(mentions, room.allowedUsers, room.webhookUrl, accessToken)
         : "";
-      const notificationMessage = newReviewMessage(title, user.email || "", reviewerMentions, normalizedLink, roomUrl);
+      const notificationMessage = newReviewMessage(title, ownerMention, reviewerMentions, normalizedLink, roomUrl);
 
       const chatThread = await sendGoogleChatNotification(room.webhookUrl, notificationMessage, reviewId);
       if (chatThread) {
