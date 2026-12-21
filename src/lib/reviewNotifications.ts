@@ -1,5 +1,5 @@
-// Thread replies for a review. The "New Review" post opens the thread and carries the title,
-// ID, link and Queue URL, so a reply only says what happened plus where everyone stands.
+// Chat posts for a review. The "New Review" post opens the thread and carries the title, owner,
+// reviewers, link and Queue URL, so a reply only says what happened plus where everyone stands.
 // Only the person who has to act next gets an @mention; everyone else is a plain name.
 
 type Assignee = { email: string; status: "pending" | "reviewed" };
@@ -80,4 +80,38 @@ export function reviewersChangedMessage(addedMentions: string, removed: string[]
 
 export function titleChangedMessage(oldTitle: string, newTitle: string): string {
   return `✏️ Title: _${oldTitle}_ → _${newTitle}_`;
+}
+
+// "https://github.com/org/repo/pull/42/" -> "repo#42"; anything else -> its host, e.g. "docs.google.com"
+export function linkLabel(link: string): string {
+  try {
+    const url = new URL(link);
+    const pr = url.hostname === "github.com" && url.pathname.match(/^\/[^/]+\/([^/]+)\/pull\/(\d+)/);
+    if (pr) return `${pr[1]}#${pr[2]}`;
+    return url.hostname.replace(/^www\./, "");
+  } catch {
+    return link;
+  }
+}
+
+// The post that opens the review's thread:
+//   🆕 Title: *Title*
+//   👤 Owner: @Owner
+//   👀 Reviewer: @Reviewer @Reviewer
+//   🔗 repo#42 · Review Queue
+// The owner is @mentioned too so the whole thread lands in their Chat notifications.
+// ownerMention / reviewerMentions are formatMentions() output.
+export function newReviewMessage(
+  title: string,
+  ownerMention: string,
+  reviewerMentions: string,
+  link: string,
+  queueUrl: string
+): string {
+  return [
+    `🆕 Title: *${title}*`,
+    `👤 Owner: ${ownerMention}`,
+    `👀 Reviewer: ${reviewerMentions || "none yet"}`,
+    `🔗 <${link}|${linkLabel(link)}> · <${queueUrl}|Review Queue>`,
+  ].join("\n");
 }
