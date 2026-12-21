@@ -7,6 +7,7 @@ import { addReview, setReviewChatThread, Room } from "@/lib/db";
 import { useAuth } from "@/context/AuthContext";
 import { sendGoogleChatNotification, formatMentions } from "@/lib/googleChat";
 import { getRoomUrl, isValidUrl, normalizeUrl } from "@/lib/utils";
+import { newReviewMessage } from "@/lib/reviewNotifications";
 
 interface AddReviewFormProps {
   room: Room;
@@ -50,16 +51,10 @@ export function AddReviewForm({ room, onSuccess }: AddReviewFormProps) {
       const accessToken = await getAccessToken();
       const roomUrl = getRoomUrl(room.slug, reviewId);
 
-      // Build notification with formatting
-      let notificationMessage = `🆕 *New Review:* _${title}_\n*ID:* \`${reviewId}\`\n🔗 ${normalizedLink}\n`;
-
-      // Format reviewers mentions inline
-      if (mentions.length > 0) {
-        const reviewerMentions = await formatMentions(mentions, room.allowedUsers, room.webhookUrl, accessToken);
-        notificationMessage += `\n👥 *Reviewers:* ${reviewerMentions}\n`;
-      }
-
-      notificationMessage += `\n📋 View in Review Queue: ${roomUrl}`;
+      const reviewerMentions = mentions.length > 0
+        ? await formatMentions(mentions, room.allowedUsers, room.webhookUrl, accessToken)
+        : "";
+      const notificationMessage = newReviewMessage(title, user.email || "", reviewerMentions, normalizedLink, roomUrl);
 
       const chatThread = await sendGoogleChatNotification(room.webhookUrl, notificationMessage, reviewId);
       if (chatThread) {
